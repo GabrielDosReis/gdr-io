@@ -1,0 +1,13 @@
+@PACKAGE_INIT@
+
+# GDR.IO.File. The exported target is gdr::io::file. Its module interface sources
+# are installed under <prefix>/modules/gdr-io-file and are recompiled in the
+# consumer's build tree (no prebuilt BMIs are shipped, yet).
+#
+# Building or consuming this package requires CMake 4.5 or newer and a C++23
+# or newer toolchain with native CMake `import std` support. CMake currently
+# supports `import std` with the Ninja generators.
+
+include("${CMAKE_CURRENT_LIST_DIR}/gdr-io-file-targets.cmake")
+
+check_required_components(gdr-io-file)

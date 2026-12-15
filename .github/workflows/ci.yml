@@ -1,0 +1,132 @@
+name: CI
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      # Pair each latest hosted OS image with a toolchain that supports native
+      # `import std`; macOS requires GCC 16, while Linux supports GCC 15.
+      matrix:
+        include:
+          - name: Windows (Visual Studio Insiders)
+            os: windows-latest
+            cmake-asset: windows-x86_64.zip
+            timeout: 60
+          - name: Linux (GCC 15)
+            os: ubuntu-latest
+            cmake-asset: linux-x86_64.tar.gz
+            compiler: g++-15
+            timeout: 20
+          - name: macOS (GCC 16)
+            os: macos-latest
+            cmake-asset: macos-universal.tar.gz
+            compiler: g++-16
+            timeout: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install latest stable Kitware CMake
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CMAKE_ASSET: ${{ matrix.cmake-asset }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ProgressPreference = 'SilentlyContinue'
+          # Use Kitware's latest stable release, not the runner's preinstalled CMake.
+          $release = gh api repos/Kitware/CMake/releases/latest | ConvertFrom-Json
+          $asset = $release.assets | Where-Object name -Like "cmake-*-$env:CMAKE_ASSET"
+          if (-not $asset -or $asset.digest -notmatch '^sha256:[0-9a-f]{64}$') {
+            throw "Kitware release $($release.tag_name) has no $env:CMAKE_ASSET asset with a SHA-256 digest."
+          }
+
+          $archive = Join-Path $env:RUNNER_TEMP $asset.name
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $archive
+          # Verify the release-published digest before extracting and running CMake.
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $asset.digest.Substring(7)) {
+            throw "SHA-256 mismatch for $($asset.name)."
+          }
+          if ($IsWindows) {
+            Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          } else {
+            tar -xzf $archive -C $env:RUNNER_TEMP
+          }
+          $directory = $asset.name -replace '\.(zip|tar\.gz)$', ''
+          $root = Join-Path $env:RUNNER_TEMP $directory
+          $bin = if ($IsMacOS) { Join-Path $root 'CMake.app' 'Contents' 'bin' } else { Join-Path $root 'bin' }
+          $cmake = if ($IsWindows) { 'cmake.exe' } else { 'cmake' }
+          & (Join-Path $bin $cmake) --version
+          "KITWARE_CMAKE_BIN=$bin" >> $env:GITHUB_ENV
+
+      - name: Install latest Visual Studio Insiders Build Tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # The hosted image may provide stable VS; install the evergreen Insiders
+          # Build Tools into an isolated path so this job always tests the preview.
+          $ProgressPreference = 'SilentlyContinue'
+          $installer = Join-Path $env:RUNNER_TEMP 'vs_BuildTools.exe'
+          $installPath = Join-Path $env:RUNNER_TEMP 'VS-Insiders'
+          Invoke-WebRequest -Uri 'https://aka.ms/vs/insiders/vs_buildtools.exe' -OutFile $installer
+
+          $arguments = @(
+            '--quiet', '--wait', '--norestart', '--nocache',
+            '--installPath', "`"$installPath`"",
+            '--add', 'Microsoft.VisualStudio.Workload.VCTools', '--includeRecommended'
+          )
+          $process = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
+          if ($process.ExitCode -notin 0, 3010) {
+            throw "Visual Studio Insiders installation failed (exit code $($process.ExitCode))."
+          }
+
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $instances = & $vswhere -prerelease -products Microsoft.VisualStudio.Product.BuildTools -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json
+          if ($LASTEXITCODE -ne 0) {
+            throw "vswhere failed (exit code $LASTEXITCODE)."
+          }
+          $vs = $instances | ConvertFrom-Json | Where-Object { $_.isPrerelease -and $_.installationPath -eq $installPath }
+          if (-not $vs) {
+            throw "No Visual Studio Insiders installation with MSVC found at $installPath."
+          }
+          Write-Host "Using Visual Studio Insiders $($vs.installationVersion)"
+          "VS_INSIDERS_PATH=$($vs.installationPath)" >> $env:GITHUB_ENV
+
+      - name: Configure, build, and test with MSVC and Ninja
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Initialize MSVC from the Insiders instance installed above, not the image.
+          $vcvars = Join-Path $env:VS_INSIDERS_PATH 'VC\Auxiliary\Build\vcvars64.bat'
+          $cmake = Join-Path $env:KITWARE_CMAKE_BIN 'cmake.exe'
+          $ctest = Join-Path $env:KITWARE_CMAKE_BIN 'ctest.exe'
+          $build = Join-Path $env:RUNNER_TEMP 'gdr-io-build'
+          & $env:ComSpec /d /c "call `"$vcvars`" && `"$cmake`" -S . -B `"$build`" -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Debug && `"$cmake`" --build `"$build`" && `"$ctest`" --test-dir `"$build`" --output-on-failure --no-tests=error"
+          exit $LASTEXITCODE
+
+      - name: Configure, build, and test with GCC and Ninja
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          CI_CXX: ${{ matrix.compiler }}
+        run: |
+          cxx="$CI_CXX"
+          if [[ "$RUNNER_OS" == 'macOS' ]]; then
+            # CMake's native `import std` support on macOS requires GCC 16+.
+            brew install gcc@16
+            cxx="$(brew --prefix gcc@16)/bin/$cxx"
+          fi
+
+          build="$RUNNER_TEMP/gdr-io-build"
+          "$KITWARE_CMAKE_BIN/cmake" -S . -B "$build" -G Ninja -DCMAKE_CXX_COMPILER="$cxx" -DCMAKE_BUILD_TYPE=Debug
+          "$KITWARE_CMAKE_BIN/cmake" --build "$build"
+          "$KITWARE_CMAKE_BIN/ctest" --test-dir "$build" --output-on-failure --no-tests=error
