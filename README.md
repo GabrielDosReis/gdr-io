@@ -1,5 +1,7 @@
 # GDR I/O
 
+[![CI](https://github.com/GabrielDosReis/gdr-io/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/GabrielDosReis/gdr-io/actions/workflows/ci.yml)
+
 GDR I/O is a contemporary C++ library of I/O facilities. Its current component, `GDR.IO.File`, provides read-only, zero-copy access to regular-file contents.
 
 The file is memory-mapped for the lifetime of the object. The mapping is not a snapshot: callers must prevent the backing file from being modified or truncated while it is in use. Construction reports access, file-type, and mapping failures with `AccessError`, `RegularFileError`, and `FileMappingError`.
