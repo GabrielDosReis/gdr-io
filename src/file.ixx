@@ -1,3 +1,5 @@
+// Copyright (C) 2026, Gabriel Dos Reis.
+//
 // GDR.IO.File -- file I/O facilities.
 //
 // Primary module interface. It re-exports the component partitions; consumers

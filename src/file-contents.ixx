@@ -1,9 +1,13 @@
+// Copyright (C) 2026, Gabriel Dos Reis.
+//
+// Memory-mapped file I/O facilities.
+//
 module;
 
-// The platform headers (not yet modularized) and the C <cerrno> header, 
+// The platform headers (not yet modularized) and the C <errno.h> header, 
 // which provides the `errno` macro that `import std` cannot export.
 // All C++ standard-library facilities come from `import std` below.
-#include <cerrno>
+#include <errno.h>
 
 #if defined(_WIN32)
 #  include <windows.h>   // WIN32_LEAN_AND_MEAN and NOMINMAX are set by the build
@@ -20,7 +24,7 @@ import std;
 
 namespace gdr::io {
     // Internal helpers below are part of the module purview but unexported, so
-    // they are invisible to importers.
+    // they are inaccessible to importers.
 
     // The current OS error, as a portable std::error_code.
     std::error_code last_error() noexcept
@@ -58,42 +62,41 @@ namespace gdr::io {
         }
 
         // The owned OS handle, for passing to platform calls.
-        [[nodiscard]] NativeType native_handle() const noexcept { return handle; }
+        NativeType native_handle() const noexcept { return handle; }
 
     private:
         NativeType handle;
     };
 
 
-    // Signals inability to access the file, for example a missing file or denied
-    // permission. `code` carries the originating OS error.
+    // -- Signals inability to access the file, for example a missing file or denied
+    // -- permission. `code` carries the originating OS error.
     export struct AccessError {
         std::filesystem::path path;
         std::error_code code;
     };
 
-    // Signals that the path does not designate a regular file.
+    // -- Signals that the path does not designate a regular file.
     export struct RegularFileError {
         std::filesystem::path path;
     };
 
-    // Signals inability to memory-map the file's contents. `code` carries the
-    // originating OS error.
+    // -- Signals inability to memory-map the file's contents. `code` carries the
+    // -- originating OS error.
     export struct FileMappingError {
         std::filesystem::path path;
         std::error_code code;
     };
 
-    // The immutable in-memory contents of a regular file.
-    //
-    // The bytes are obtained through a read-only memory mapping that the object
-    // owns and releases on destruction. The consumer should ensure the contents
-    // are stable for the object's lifetime, which makes them a suitable backing
-    // store for source-span parsing. An empty file yields empty contents that
-    // hold no OS resource.
+    // -- The immutable in-memory contents of a regular file.
+    // -- The bytes are obtained through a read-only memory mapping that the object
+    // -- owns and releases on destruction. The consumer should ensure the contents
+    // -- are stable for the object's lifetime, which makes them a suitable backing
+    // -- store for source-span parsing. An empty file yields empty contents that
+    // -- hold no OS resource.
     export struct FileContents {
-        // Map a file read-only. On failure the constructor throws AccessError,
-        // RegularFileError, or FileMappingError, having acquired no resource.
+        // Map a file read-only. On failure the constructor throws `AccessError`,
+        // `RegularFileError`, or `FileMappingError`, having acquired no resource.
         explicit FileContents(const std::filesystem::path& path);
 
         // Move-construct-only: the source is left as an empty, destructible husk.
@@ -118,17 +121,17 @@ namespace gdr::io {
 #endif
         }
 
-        [[nodiscard]] std::span<const std::byte> bytes() const noexcept { return { base, length }; }
-        [[nodiscard]] std::size_t size() const noexcept { return length; }
-        [[nodiscard]] bool empty() const noexcept { return length == 0; }
+        std::span<const std::byte> bytes() const noexcept { return { base, length }; }
+        std::size_t size() const noexcept { return length; }
+        bool empty() const noexcept { return length == 0; }
 
     private:
-        const std::byte* base = nullptr;
-        std::size_t length = 0;
+        const std::byte* base { };
+        std::size_t length { };
     };
 
-    // Open `path` read-only, throwing AccessError on failure. The returned guard
-    // owns the OS handle and closes it when it leaves scope.
+    // -- Open `path` read-only, throwing AccessError on failure. The returned guard
+    // -- owns the OS handle and closes it when it leaves scope.
     ScopedHandle open_read_only(const std::filesystem::path& path)
     {
 #if defined(_WIN32)
